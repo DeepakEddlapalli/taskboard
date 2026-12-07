@@ -62,17 +62,21 @@ pipeline {
         }
 
         // 3. Analyze code using SonarQube
-        stage('SonarQube Analysis') {
-            steps {
-                withSonarQubeEnv('SonarQube-Server1') {
-                    sh '''
-                        mvn -B sonar:sonar \
-                          -Dsonar.projectKey=taskboard
-                    '''
-                }
-            }
+        
+stage('SonarQube Analysis') {
+    steps {
+        withSonarQubeEnv('SonarQube-Server1') {
+            sh '''
+                mvn -B \
+                  org.sonarsource.scanner.maven:sonar-maven-plugin:3.11.0.3922:sonar \
+                  -Dsonar.projectKey=taskboard
+            '''
         }
+    }
+}
 
+
+ 
         // 4. Prepare AWS ECR image details
         stage('Prepare Image') {
             steps {
