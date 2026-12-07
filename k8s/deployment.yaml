@@ -21,9 +21,9 @@ spec:
       containers:
         - name: taskboard-container
 
-          image: taskboard:v1
+          image: REPLACE_WITH_ECR_IMAGE_URI
 
-          imagePullPolicy: Never
+          imagePullPolicy: Always
 
           ports:
             - containerPort: 8080
