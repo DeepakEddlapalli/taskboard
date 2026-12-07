@@ -1,0 +1,389 @@
+
+---
+- name: Configure DevOps Managed Node
+  hosts: managed
+  become: yes
+
+  vars:
+    prometheus_version: "2.55.1"
+    node_exporter_version: "1.8.2"
+
+  tasks:
+
+    # --------------------------------------------------
+    # 1. UPDATE SYSTEM PACKAGES
+    # --------------------------------------------------
+
+    - name: Update all system packages
+      dnf:
+        name: "*"
+        state: latest
+
+    # --------------------------------------------------
+    # 2. INSTALL COMMON PACKAGES
+    # --------------------------------------------------
+
+    - name: Install common packages
+      dnf:
+        name:
+          - git
+          - wget
+          - curl-minimal
+          - unzip
+          - jq
+          - java-21-amazon-corretto-devel
+          - maven
+          - docker
+        state: present
+
+    - name: Set Java 21 as default Java
+      command: alternatives --set java /usr/lib/jvm/java-21-amazon-corretto.x86_64/bin/java
+      changed_when: false
+
+    # --------------------------------------------------
+    # 3. DOCKER CONFIGURATION
+    # --------------------------------------------------
+
+    - name: Start and enable Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Add ec2-user to Docker group
+      user:
+        name: ec2-user
+        groups: docker
+        append: yes
+
+    # --------------------------------------------------
+    # 4. JENKINS INSTALLATION
+    # --------------------------------------------------
+
+    - name: Import Jenkins GPG key
+      rpm_key:
+        state: present
+        key: https://pkg.jenkins.io/redhat-stable/jenkins.io-2023.key
+
+    - name: Add Jenkins repository
+      get_url:
+        url: https://pkg.jenkins.io/redhat-stable/jenkins.repo
+        dest: /etc/yum.repos.d/jenkins.repo
+        mode: "0644"
+
+    - name: Install Jenkins
+      dnf:
+        name: jenkins
+        state: present
+
+    - name: Add Jenkins user to Docker group
+      user:
+        name: jenkins
+        groups: docker
+        append: yes
+
+    - name: Start and enable Jenkins
+      systemd:
+        name: jenkins
+        state: started
+        enabled: yes
+
+    # --------------------------------------------------
+    # 5. TRIVY INSTALLATION
+    # --------------------------------------------------
+
+    - name: Add Trivy repository
+      copy:
+        dest: /etc/yum.repos.d/trivy.repo
+        mode: "0644"
+        content: |
+          [trivy]
+          name=Trivy repository
+          baseurl=https://aquasecurity.github.io/trivy-repo/rpm/releases/$basearch/
+          enabled=1
+          gpgcheck=1
+          gpgkey=https://aquasecurity.github.io/trivy-repo/rpm/public.key
+
+    - name: Install Trivy
+      dnf:
+        name: trivy
+        state: present
+
+    # --------------------------------------------------
+    # 6. SONARQUBE CONFIGURATION
+    # --------------------------------------------------
+
+    - name: Configure vm.max_map_count
+      copy:
+        dest: /etc/sysctl.d/99-sonarqube.conf
+        mode: "0644"
+        content: |
+          vm.max_map_count=524288
+
+    - name: Apply sysctl configuration
+      command: sysctl --system
+      changed_when: false
+
+    - name: Create SonarQube directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /opt/sonarqube
+        - /opt/sonarqube/data
+        - /opt/sonarqube/logs
+        - /opt/sonarqube/extensions
+
+    - name: Check whether SonarQube container exists
+      command: docker container inspect sonarqube
+      register: sonarqube_check
+      failed_when: false
+      changed_when: false
+
+    - name: Run SonarQube container
+      command: >
+        docker run -d
+        --name sonarqube
+        --restart unless-stopped
+        -p 9000:9000
+        -v /opt/sonarqube/data:/opt/sonarqube/data
+        -v /opt/sonarqube/logs:/opt/sonarqube/logs
+        -v /opt/sonarqube/extensions:/opt/sonarqube/extensions
+        sonarqube:lts-community
+      when: sonarqube_check.rc != 0
+
+    - name: Ensure SonarQube container is running
+      command: docker start sonarqube
+      when: sonarqube_check.rc == 0
+      register: sonarqube_start
+      changed_when: "'already running' not in sonarqube_start.stdout"
+
+    # --------------------------------------------------
+    # 7. K3S INSTALLATION
+    # --------------------------------------------------
+
+    - name: Check whether k3s is installed
+      command: k3s --version
+      register: k3s_check
+      failed_when: false
+      changed_when: false
+
+    - name: Install k3s
+      shell: curl -sfL https://get.k3s.io | sh -
+      when: k3s_check.rc != 0
+
+    - name: Create kubectl symlink
+      file:
+        src: /usr/local/bin/k3s
+        dest: /usr/local/bin/kubectl
+        state: link
+
+    - name: Start and enable k3s
+      systemd:
+        name: k3s
+        state: started
+        enabled: yes
+
+    # --------------------------------------------------
+    # 8. PROMETHEUS INSTALLATION
+    # --------------------------------------------------
+
+    - name: Download Prometheus
+      get_url:
+        url: "https://github.com/prometheus/prometheus/releases/download/v{{ prometheus_version }}/prometheus-{{ prometheus_version }}.linux-amd64.tar.gz"
+        dest: /tmp/prometheus.tar.gz
+        mode: "0644"
+
+    - name: Extract Prometheus
+      unarchive:
+        src: /tmp/prometheus.tar.gz
+        dest: /tmp
+        remote_src: yes
+        creates: "/tmp/prometheus-{{ prometheus_version }}.linux-amd64"
+
+    - name: Create Prometheus configuration directory
+      file:
+        path: /etc/prometheus
+        state: directory
+        mode: "0755"
+
+    # Create the user BEFORE creating its data directory.
+    - name: Add Prometheus system user
+      user:
+        name: prometheus
+        system: yes
+        shell: /sbin/nologin
+        create_home: no
+
+    - name: Create Prometheus data directory
+      file:
+        path: /var/lib/prometheus
+        state: directory
+        owner: prometheus
+        group: prometheus
+        mode: "0755"
+
+    - name: Copy Prometheus binary
+      copy:
+        src: "/tmp/prometheus-{{ prometheus_version }}.linux-amd64/prometheus"
+        dest: /usr/local/bin/prometheus
+        remote_src: yes
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Copy Promtool binary
+      copy:
+        src: "/tmp/prometheus-{{ prometheus_version }}.linux-amd64/promtool"
+        dest: /usr/local/bin/promtool
+        remote_src: yes
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Set Prometheus directory ownership
+      file:
+        path: "{{ item }}"
+        owner: prometheus
+        group: prometheus
+        recurse: yes
+      loop:
+        - /etc/prometheus
+        - /var/lib/prometheus
+
+    - name: Configure Prometheus
+      copy:
+        dest: /etc/prometheus/prometheus.yml
+        owner: prometheus
+        group: prometheus
+        mode: "0644"
+        content: |
+          global:
+            scrape_interval: 15s
+
+          scrape_configs:
+            - job_name: prometheus
+              static_configs:
+                - targets: ['localhost:9090']
+
+            - job_name: node_exporter
+              static_configs:
+                - targets: ['localhost:9100']
+
+    - name: Create Prometheus systemd service
+      copy:
+        dest: /etc/systemd/system/prometheus.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prometheus Monitoring
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          User=prometheus
+          Group=prometheus
+          Type=simple
+          ExecStart=/usr/local/bin/prometheus \
+            --config.file=/etc/prometheus/prometheus.yml \
+            --storage.tsdb.path=/var/lib/prometheus
+
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    # --------------------------------------------------
+    # 9. NODE EXPORTER INSTALLATION
+    # --------------------------------------------------
+
+    - name: Download Node Exporter
+      get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+        dest: /tmp/node_exporter.tar.gz
+        mode: "0644"
+
+    - name: Extract Node Exporter
+      unarchive:
+        src: /tmp/node_exporter.tar.gz
+        dest: /tmp
+        remote_src: yes
+        creates: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64"
+
+    - name: Copy Node Exporter binary
+      copy:
+        src: "/tmp/node_exporter-{{ node_exporter_version }}.linux-amd64/node_exporter"
+        dest: /usr/local/bin/node_exporter
+        remote_src: yes
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create Node Exporter systemd service
+      copy:
+        dest: /etc/systemd/system/node_exporter.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Prometheus Node Exporter
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/local/bin/node_exporter
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    # --------------------------------------------------
+    # 10. GRAFANA INSTALLATION
+    # --------------------------------------------------
+
+    - name: Add Grafana repository
+      copy:
+        dest: /etc/yum.repos.d/grafana.repo
+        mode: "0644"
+        content: |
+          [grafana]
+          name=grafana
+          baseurl=https://rpm.grafana.com
+          repo_gpgcheck=1
+          enabled=1
+          gpgcheck=1
+          gpgkey=https://rpm.grafana.com/gpg.key
+          sslverify=1
+          sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+
+    - name: Install Grafana
+      dnf:
+        name: grafana
+        state: present
+
+    # --------------------------------------------------
+    # 11. START MONITORING SERVICES
+    # --------------------------------------------------
+
+    - name: Reload systemd daemon
+      systemd:
+        daemon_reload: yes
+
+    - name: Start and enable Prometheus
+      systemd:
+        name: prometheus
+        state: started
+        enabled: yes
+
+    - name: Start and enable Node Exporter
+      systemd:
+        name: node_exporter
+        state: started
+        enabled: yes
+
+    - name: Start and enable Grafana
+      systemd:
+        name: grafana-server
+        state: started
+        enabled: yes

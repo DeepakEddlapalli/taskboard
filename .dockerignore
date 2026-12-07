@@ -1,0 +1,13 @@
+target/
+.git/
+.gitignore
+.idea/
+.vscode/
+*.pem
+*.key
+README.md
+terraform/
+ansible/
+monitoring/
+k8s/
+scripts/

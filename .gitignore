@@ -1,0 +1,15 @@
+# Terraform downloaded providers and state
+**/.terraform/
+*.tfstate
+*.tfstate.*
+
+# Java build files
+target/
+
+# Sensitive files
+*.pem
+*.key
+
+# IDE files
+.idea/
+.vscode/

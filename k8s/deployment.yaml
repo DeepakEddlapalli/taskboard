@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: taskboard
+  namespace: default
+
+spec:
+  replicas: 1
+
+  selector:
+    matchLabels:
+      app: taskboard
+
+  template:
+    metadata:
+      labels:
+        app: taskboard
+
+    spec:
+      containers:
+        - name: taskboard-container
+
+          image: taskboard:v1
+
+          imagePullPolicy: Never
+
+          ports:
+            - containerPort: 8080
+              name: http
+
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+
+          startupProbe:
+            httpGet:
+              path: /api/info
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 30
+
+          readinessProbe:
+            httpGet:
+              path: /api/info
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /api/info
+              port: 8080
+            periodSeconds: 20
+            failureThreshold: 3
