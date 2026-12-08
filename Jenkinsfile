@@ -158,6 +158,27 @@ stage('SonarQube Analysis') {
                 '''
             }
         }
+        // Auto ECR token
+
+        stage('Refresh ECR Credentials') {
+    steps {
+        sh '''
+            set +x
+
+            ECR_PASSWORD=$(aws ecr get-login-password \
+                --region ap-southeast-2)
+
+            kubectl create secret docker-registry ecr-registry \
+                --docker-server=456232107484.dkr.ecr.ap-southeast-2.amazonaws.com \
+                --docker-username=AWS \
+                --docker-password="$ECR_PASSWORD" \
+                --namespace=default \
+                --dry-run=client -o yaml | kubectl apply -f -
+
+            unset ECR_PASSWORD
+        '''
+    }
+}
 
         // 8. Deploy application to K3s Kubernetes
         stage('Deploy to Kubernetes') {

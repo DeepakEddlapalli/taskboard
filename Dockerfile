@@ -1,3 +1,4 @@
+#dokcerfile for the taskboard application
 
 # ==========================================
 # STAGE 1: BUILD APPLICATION
